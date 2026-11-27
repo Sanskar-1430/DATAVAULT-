@@ -1,0 +1,27 @@
+substitutions:
+  _REGION: asia-south1
+  _REPOSITORY: datavault
+  _SERVICE: datavault
+options:
+  logging: CLOUD_LOGGING_ONLY
+steps:
+  - id: build-and-test
+    name: gcr.io/cloud-builders/docker
+    args: [build, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID', '.']
+  - id: publish-image
+    name: gcr.io/cloud-builders/docker
+    args: [push, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID']
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - '${_SERVICE}'
+      - '--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:$BUILD_ID'
+      - '--region=${_REGION}'
+      - '--project=$PROJECT_ID'
+      - '--port=8080'
+      - '--no-invoker-iam-check'
+      - '--max-instances=3'
+      - '--quiet'
