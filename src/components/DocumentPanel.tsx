@@ -5,21 +5,47 @@ import { categories, type Span } from '../core/types'
 const previewLimit = 65_536
 const highlightLimit = 1_000
 
+function describeMatch({ category, validation }: Span) {
+  const label = categories[category].label
+  if (!validation) return label
+
+  const checks = [validation.formatValid ? 'format valid' : 'format invalid']
+  if (validation.checksumValid !== undefined) checks.push(validation.checksumValid ? 'Verhoeff passed' : 'Verhoeff failed')
+  if (validation.numberingPlanValid !== undefined) {
+    checks.push(validation.numberingPlanValid ? 'numbering plan valid' : 'numbering plan invalid')
+  }
+  return [label, ...checks].join(' · ')
+}
+
 function HighlightedText({ text, spans }: { text: string; spans: Span[] }) {
   const displayed = text.slice(0, previewLimit)
   const visibleSpans = spans.slice(0, highlightLimit).filter((span) => span.end <= displayed.length)
+  const lines: React.ReactNode[][] = [[]]
   let cursor = 0
-  const pieces = visibleSpans.map(({ start, end, category }) => {
-    const before = displayed.slice(cursor, start)
-    cursor = end
-    const info = categories[category]
-    return <span key={start}>{before}<mark className={'tone-' + info.color} title={info.label}>{displayed.slice(start, end)}</mark></span>
-  })
-  const truncated = text.length > displayed.length || spans.length > highlightLimit
+  function append(value: string, span?: Span) {
+    const parts = value.split('\n')
+    for (const [index, part] of parts.entries()) {
+      if (lines.length > 500) break
+      if (index) lines.push([])
+      const line = lines[lines.length - 1]
+      if (part) {
+        line.push(span
+          ? <mark key={line.length} className={'tone-' + categories[span.category].color} title={describeMatch(span)}>{part}</mark>
+          : part)
+      }
+    }
+  }
+  for (const span of visibleSpans) {
+    append(displayed.slice(cursor, span.start))
+    append(displayed.slice(span.start, span.end), span)
+    cursor = span.end
+  }
+  append(displayed.slice(cursor))
+  const truncated = lines.length > 500 || text.length > displayed.length || spans.length > highlightLimit
   return (
     <>
-      <pre className="document-text" tabIndex={0}>{pieces}{displayed.slice(cursor)}</pre>
-      {truncated && <p className="preview-note">Preview limited to 64K characters and 1,000 highlights.</p>}
+      <pre className="document-text" tabIndex={0}>{lines.slice(0, 500).map((line, i) => <span key={i} className="code-line"><span className="line-number" aria-hidden="true" data-line={i + 1} /><span>{line}{i + 1 < lines.length ? '\n' : ''}</span></span>)}</pre>
+      {truncated && <p className="preview-note">Preview limited to 500 lines, 64K characters and 1,000 highlights.</p>}
     </>
   )
 }

@@ -1,6 +1,6 @@
 import Papa from 'papaparse'
 import { detect } from './detect'
-import { maxDocumentBytes, type Analysis, type Category, type Mode, type ScanRequest, type Span } from './types'
+import { isInvalidCandidate, maxDocumentBytes, type Analysis, type Category, type Mode, type ScanRequest, type Span } from './types'
 
 export class DocumentError extends Error {}
 
@@ -11,7 +11,8 @@ function createRedactor(mode: Mode, enabled: Category[], analysis: Analysis) {
     if (!text) return { output: '', originalSpans: [], outputSpans: [] }
     const entities = detect(text, enabled)
     let delta = 0
-    const replacements = entities.map(({ start, end, category, key, partial }) => {
+    const replacements = entities.map(({ key, partial, ...span }) => {
+      const { start, end, category, validation } = span
       let replacement = '[REDACTED]'
       if (mode === 'partial') replacement = partial
       if (mode === 'pseudonym') {
@@ -25,10 +26,13 @@ function createRedactor(mode: Mode, enabled: Category[], analysis: Analysis) {
         if (!existing) categoryAliases.set(key, replacement)
       }
       analysis.counts[category] += 1
+      if (validation && isInvalidCandidate(validation)) {
+        analysis.invalidCounts[category] = (analysis.invalidCounts[category] ?? 0) + 1
+      }
       analysis.total += 1
       const outputStart = start + delta
       delta += replacement.length - (end - start)
-      return { start, end, category, replacement, outputStart }
+      return { ...span, replacement, outputStart }
     })
 
     // Assemble from right to left so original offsets always stay valid.
@@ -43,7 +47,7 @@ function createRedactor(mode: Mode, enabled: Category[], analysis: Analysis) {
 
     return {
       output: chunks.reverse().join(''),
-      originalSpans: replacements.map(({ start, end, category }) => ({ start, end, category })),
+      originalSpans: replacements.map(({ replacement, outputStart, ...span }) => span),
       outputSpans: replacements.map(({ outputStart, category, replacement }) =>
         ({ start: outputStart, end: outputStart + replacement.length, category })),
     }
@@ -117,6 +121,7 @@ export function analyzeDocument({ text, mode, format, enabled }: Omit<ScanReques
     originalSpans: [],
     outputSpans: [],
     counts: { EMAIL: 0, PHONE: 0, IP: 0, PAN: 0, AADHAAR: 0, CARD: 0 },
+    invalidCounts: {},
     total: 0,
     formulaCells: 0,
   }

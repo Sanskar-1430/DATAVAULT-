@@ -20,10 +20,21 @@ export type Mode = typeof modes[number]['id']
 export type Format = 'txt' | 'csv'
 export type FileOrigin = 'Pasted text' | 'Synthetic sample' | 'TXT file' | 'CSV file'
 
+export interface CandidateValidation {
+  formatValid: boolean
+  checksumValid?: boolean
+  numberingPlanValid?: boolean
+}
+
+export function isInvalidCandidate(validation: CandidateValidation) {
+  return !validation.formatValid || validation.checksumValid === false || validation.numberingPlanValid === false
+}
+
 export interface Span {
   start: number
   end: number
   category: Category
+  validation?: CandidateValidation
 }
 
 export interface Analysis {
@@ -31,6 +42,7 @@ export interface Analysis {
   originalSpans: Span[]
   outputSpans: Span[]
   counts: Record<Category, number>
+  invalidCounts: Partial<Record<Category, number>>
   total: number
   formulaCells: number
 }

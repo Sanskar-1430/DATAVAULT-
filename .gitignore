@@ -4,4 +4,10 @@ coverage/
 playwright-report/
 test-results/
 .env*
+.vercel/
+.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
 *.log

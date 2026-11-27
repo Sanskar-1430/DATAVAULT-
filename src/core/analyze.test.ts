@@ -4,10 +4,11 @@ import { analyzeDocument } from './analyze'
 import { detect, resolveOverlaps } from './detect'
 import { readDocumentFile } from './files'
 import { allCategories, maxDocumentBytes, type Format, type Mode } from './types'
-import { passesLuhn, passesVerhoeff, validAadhaar, validPan } from './validation'
+import { passesLuhn, passesVerhoeff, validateAadhaar, validPan } from './validation'
 
 const analyze = (text: string, mode: Mode = 'full', format: Format = 'txt') => analyzeDocument({ text, mode, format, enabled: allCategories })
 const testAadhaar = '23456789012' + Array.from({ length: 10 }, (_, i) => i).find((i) => passesVerhoeff('23456789012' + i))
+const negativeCandidates = 'PAN: ABCDE1234F\nAadhaar: 0000 0000 0000\nPhone: +91 00000 00000'
 
 describe('validation', () => {
   it('validates known Luhn vectors and rejects an altered check digit', () => {
@@ -21,8 +22,10 @@ describe('validation', () => {
     expect(passesVerhoeff('2363')).toBe(true)
     expect(passesVerhoeff('2633')).toBe(false)
     expect(passesVerhoeff('2364')).toBe(false)
-    expect(validAadhaar(testAadhaar)).toBe(true)
-    expect(validAadhaar('0' + testAadhaar.slice(1))).toBe(false)
+    expect(validateAadhaar(testAadhaar)).toEqual({ formatValid: true, checksumValid: true })
+    expect(validateAadhaar('0' + testAadhaar.slice(1)).formatValid).toBe(false)
+    const badCheckDigit = (Number(testAadhaar.slice(-1)) + 1) % 10
+    expect(validateAadhaar(testAadhaar.slice(0, -1) + badCheckDigit)).toEqual({ formatValid: true, checksumValid: false })
   })
 
   it('checks PAN holder type and numeric structure', () => {
@@ -49,7 +52,7 @@ describe('detection', () => {
     expect(detect(source).map(({ start, end }) => source.slice(start, end))).toContain('2001:db8::ab')
   })
 
-  it('rejects malformed candidates, version/build numbers, and non-phone labels', () => {
+  it('rejects noise and keeps the invalid PAN and Aadhaar candidates visible', () => {
     const noise = [
       'Email: user..name@example.org; user@example.invalid_tld',
       'Order: 8765432100',
@@ -61,7 +64,42 @@ describe('detection', () => {
       'Bad PAN: ABCXA1234Z',
       'Bad Aadhaar: 1111 1111 1111',
     ].join('\n')
-    expect(analyze(noise).total).toBe(0)
+    const result = analyze(noise)
+    expect(result.originalSpans.map(({ start, end }) => noise.slice(start, end))).toEqual(['ABCXA1234Z', '1111 1111 1111'])
+    expect(result.invalidCounts).toEqual({ PAN: 1, AADHAAR: 1 })
+  })
+
+  it('reports exact invalid candidate offsets and independent validation results', () => {
+    const result = analyze(negativeCandidates)
+    expect(result.originalSpans.map(({ start, end, category, validation }) =>
+      [negativeCandidates.slice(start, end), category, validation],
+    )).toEqual([
+      ['ABCDE1234F', 'PAN', { formatValid: false }],
+      ['0000 0000 0000', 'AADHAAR', { formatValid: false, checksumValid: false }],
+      ['+91 00000 00000', 'PHONE', { formatValid: true, numberingPlanValid: false }],
+    ])
+    expect(result.invalidCounts).toEqual({ PAN: 1, AADHAAR: 1, PHONE: 1 })
+    expect(result.output).toBe('PAN: [REDACTED]\nAadhaar: [REDACTED]\nPhone: [REDACTED]')
+  })
+
+  it('keeps valid and invalid Indian phones distinct and recognizes explicitly labelled domestic candidates', () => {
+    const source = '+919876543210\n+910000000000\nMobile: 00000 00000\nOrder: 00000 00000'
+    const phones = detect(source)
+    expect(phones.map(({ start, end, validation }) =>
+      [source.slice(start, end), validation?.numberingPlanValid],
+    )).toEqual([
+      ['+919876543210', true],
+      ['+910000000000', false],
+      ['00000 00000', false],
+    ])
+    expect(analyze(source, 'pseudonym').output).toBe('PHONE_01\nPHONE_02\nMobile: PHONE_02\nOrder: 00000 00000')
+  })
+
+  it('partially masks invalid candidates and reuses their document-scoped aliases', () => {
+    expect(analyze(negativeCandidates, 'partial').output).toBe('PAN: ••••••••4F\nAadhaar: •••• •••• 0000\nPhone: •••• 00')
+    const repeated = negativeCandidates + '\n' + negativeCandidates
+    const redacted = 'PAN: PAN_01\nAadhaar: AADHAAR_01\nPhone: PHONE_01'
+    expect(analyze(repeated, 'pseudonym').output).toBe(redacted + '\n' + redacted)
   })
 
   it('prefers full IPv6 over embedded IPv4 and email over an embedded PAN', () => {
@@ -119,6 +157,14 @@ describe('sanitization', () => {
 })
 
 describe('CSV', () => {
+  it('preserves validation results and offsets inside quoted CSV fields', () => {
+    const input = 'note\n"He said ""PAN"" ABCDE1234F, Aadhaar: 0000 0000 0000, Phone: +91 00000 00000"'
+    const result = analyze(input, 'full', 'csv')
+    expect(result.originalSpans.map(({ start, end }) => input.slice(start, end))).toEqual(['ABCDE1234F', '0000 0000 0000', '+91 00000 00000'])
+    expect(result.invalidCounts).toEqual({ PAN: 1, AADHAAR: 1, PHONE: 1 })
+    expect(result.output).toBe('note\n"He said ""PAN"" [REDACTED], Aadhaar: [REDACTED], Phone: [REDACTED]"')
+  })
+
   it('preserves BOM, CRLF, quote escaping, column count, multiline fields, and final newline', () => {
     const input = '\uFEFFnote,email,detail\r\n"He said ""hi""\r\nagain","a@example.com","a,b"\r\nx,a@example.com,\r\n'
     const result = analyze(input, 'pseudonym', 'csv')

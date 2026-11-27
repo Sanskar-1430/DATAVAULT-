@@ -1,7 +1,7 @@
-import { domAnimation, LazyMotion, m, useReducedMotion } from 'framer-motion'
+import { Preferences, ShortcutReference, ThemeSelect, type Theme } from './components/Preferences'
 import {
-  Activity, ArrowDownToLine, ArrowRight, ChevronRight, CircleHelp, Cloud, FileText,
-  FlaskConical, LayoutGrid, LockKeyhole, ScanLine, Settings2, ShieldCheck, Trash2, Upload,
+  Activity, ArrowDownToLine, Cloud,
+  FlaskConical, LayoutGrid, LockKeyhole, ScanLine, Settings2, Copy, Eye, Monitor, RotateCw, Trash2, Upload,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { CategoryList } from './components/CategoryList'
@@ -41,8 +41,33 @@ export default function App() {
   const eventId = useRef(0)
   const fileJob = useRef(0)
   const downloadUrls = useRef(new Map<string, number>())
-  const reduceMotion = useReducedMotion()
-  const activePage = destinations.find((destination) => destination.id === page)!
+  const [theme, setTheme] = useState<Theme>(() => {
+    const value = document.documentElement.dataset.theme
+    return value === 'light' || value === 'dark' ? value : 'system'
+  })
+  const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const [defaultMode, setDefaultMode] = useState<Mode>('full')
+  const [highlights, setHighlights] = useState(true)
+  const [scanNumber, rescan] = useState(0)
+  const [confirmation, setConfirmation] = useState<'clear' | Source | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (confirmation && !dialog.current?.open) dialog.current?.showModal()
+    else if (!confirmation && dialog.current?.open) dialog.current.close()
+  }, [confirmation])
+  useEffect(() => {
+    if (!feedback) return
+    const timer = window.setTimeout(() => setFeedback(''), 3500)
+    return () => clearTimeout(timer)
+  }, [feedback])
+  function changeTheme(next: Theme) {
+    setTheme(next)
+    document.documentElement.dataset.theme = next
+    try {
+      if (next === 'system') localStorage.removeItem('datavault.theme')
+      else localStorage.setItem('datavault.theme', next)
+    } catch { /* The current tab still applies the preference. */ }
+  }
 
   const log = useCallback((event: Omit<AuditEvent, 'id' | 'time'>) => {
     const entry = { ...event, id: ++eventId.current, time: Date.now() }
@@ -54,7 +79,7 @@ export default function App() {
     format: source.format,
     mode,
     enabled,
-  }), [source.text, source.format, mode, enabled])
+  }), [source.text, source.format, mode, enabled, scanNumber])
   const onScan = useCallback((response: ScanResponse) => {
     if ('result' in response) log({ action: 'Finished a scan', origin: source.origin, mode, matches: response.result.total })
   }, [log, mode, source.origin])
@@ -79,11 +104,17 @@ export default function App() {
   }
 
   const openSource = (next: Source) => {
+    setMode(defaultMode)
     setSource(next)
     setInputError('')
-    setFeedback('')
+    setFeedback('Document loaded.')
     setEditing(!next.text)
     log({ action: 'Opened a document', origin: next.origin })
+  }
+
+  const replaceDocument = (next: Source) => {
+    if (source.text && source.origin !== 'Synthetic sample') setConfirmation(next)
+    else openSource(next)
   }
 
   const cancelFileRead = () => {
@@ -98,7 +129,7 @@ export default function App() {
     setFeedback('')
     try {
       const data = await readDocumentFile(file)
-      if (id === fileJob.current) openSource({ ...data, origin: data.format === 'csv' ? 'CSV file' : 'TXT file' })
+      if (id === fileJob.current) replaceDocument({ ...data, origin: data.format === 'csv' ? 'CSV file' : 'TXT file' })
     } catch (fileError) {
       if (id === fileJob.current) setInputError(fileError instanceof Error ? fileError.message : 'This file could not be read.')
     } finally {
@@ -131,6 +162,7 @@ export default function App() {
 
   const clear = () => {
     cancelFileRead()
+    setMode(defaultMode)
     setSource(empty)
     setEditing(true)
     setInputError('')
@@ -138,8 +170,10 @@ export default function App() {
     log({ action: 'Cleared the workspace' })
   }
 
+  const detectorsEnabled = enabled.length > 0
+  const canExport = Boolean(detectorsEnabled && result && source.text && !reading && !inputError)
   const download = () => {
-    if (!result || !source.text || reading || inputError) return
+    if (!result || !canExport) return
     const fileName = 'datavault-sanitized.' + source.format
     const blob = new Blob([result.output], { type: source.format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -158,64 +192,70 @@ export default function App() {
     log({ action: 'Exported sanitized output', origin: source.origin, mode, matches: result.total })
   }
 
+  const copyOutput = async () => {
+    if (!result || !canExport) return
+    try {
+      await navigator.clipboard.writeText(result.output)
+      setFeedback('Sanitized output copied.')
+    } catch {
+      setFeedback('Clipboard access failed. Select the sanitized text and copy it manually.')
+    }
+  }
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (page !== 'sanitizer' || confirmation || event.defaultPrevented || event.isComposing ||
+          event.altKey || !(event.metaKey || event.ctrlKey)) return
+      const typing = event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable)
+      const key = event.key.toLowerCase()
+      if (key === 'enter' && !event.shiftKey && source.text && !reading) rescan(n => n + 1)
+      else if (key === 'c' && event.shiftKey && !typing && canExport) void copyOutput()
+      else if (key === 'o' && !event.shiftKey && !typing) fileInput.current?.click()
+      else if (key === 'backspace' && event.shiftKey && !typing && source.text) setConfirmation('clear')
+      else return
+      event.preventDefault()
+    }
+    window.addEventListener('keydown', handle)
+    return () => window.removeEventListener('keydown', handle)
+  })
   const setCategory = (category: Category) => setEnabled((current) =>
     current.includes(category) ? current.filter((item) => item !== category) : [...current, category],
   )
-  const modeInfo = modes.find((choice) => choice.id === mode)!
   const usedCategories = result ? Object.values(result.counts).filter((count) => count > 0).length : 0
   const originalSpans = reading ? [] : result?.originalSpans ?? []
-  const output = reading ? '' : result?.output ?? ''
+  const output = reading || !detectorsEnabled ? '' : result?.output ?? ''
+  const outputLabel = reading ? 'Reading' : error ? 'Needs review' : !detectorsEnabled ? 'Detectors disabled'
+    : pending ? 'Scanning' : result ? 'Ready' : 'Waiting'
   const violation = inputError || error
+  useEffect(() => { if (violation) setFeedback(violation) }, [violation])
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-reduced={reduced}>
       <a className="skip-link" href="#main">Skip to content</a>
-      <aside className="sidebar" aria-label="DataVault navigation">
+      <header className="masthead">
         <button type="button" className="brand" onClick={() => changePage('dashboard')}>
-          <img src="/vault.svg" width="37" height="37" alt="" />
-          <span>DataVault<small>Privacy workspace</small></span>
+          <img src="/vault.svg" width="28" height="28" alt="" />
+          <span>DataVault</span>
         </button>
         <nav aria-label="Workspace">
-          <p className="nav-label">Workspace</p>
+
           {destinations.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" className="nav-item" aria-current={id === page ? 'page' : undefined} onClick={() => changePage(id)}>
               <Icon size={18} aria-hidden="true" /><span>{label}</span>
-              {id === page && <ChevronRight className="nav-chevron" size={14} aria-hidden="true" />}
+
             </button>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="privacy-card"><span className="privacy-icon"><LockKeyhole size={15} /></span><div><strong>Local by design</strong><p>Files stay in this tab.</p></div></div>
-        </div>
-      </aside>
+        <label className="appearance"><Monitor size={15} /><ThemeSelect theme={theme} change={changeTheme} label="Quick theme" /></label>
+      </header>
       <div className="main-shell">
-        <header className="top-bar">
-          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={13} aria-hidden="true" /><strong>{activePage.label}</strong></div>
-          <span className="status-pill"><i /> On-device processing</span>
-        </header>
         <main className="main-content" id="main" tabIndex={-1} ref={mainContent}>
-          <LazyMotion features={domAnimation} strict>
-          <m.div key={page} initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
+          <div key={page}>
             {page === 'dashboard' && <Dashboard result={result} enabled={enabled} events={events} onOpen={() => changePage('sanitizer')} />}
             {page === 'audit' && <Audit events={events} result={result} onClear={() => setEvents([])} />}
-            {page === 'settings' && <Settings enabled={enabled} onToggle={setCategory} onReset={() => setEnabled(allCategories)} />}
+            {page === 'settings' && <Settings enabled={enabled} onToggle={setCategory} onReset={() => setEnabled(allCategories)} appearance={<Preferences {...{ theme, changeTheme, reduced, setReduced, defaultMode, setDefaultMode, highlights, setHighlights }} />} shortcuts={<ShortcutReference />} />}
             {page === 'infrastructure' && <Infrastructure />}
             {page === 'sanitizer' && (
               <>
-                <section className="hero" aria-labelledby="hero-title">
-                  <div className="hero-copy">
-                    <span className="hero-kicker"><ScanLine size={15} aria-hidden="true" /> Data sanitizer</span>
-                    <h1 id="hero-title">Make it safe to share.</h1>
-                    <p>Find personal data in text and CSV files.<br className="hero-break" /> Review the redactions before you export.</p>
-                  </div>
-                  <div className="hero-art" aria-hidden="true">
-                    <span className="orbit orbit-outer" /><span className="orbit orbit-inner" />
-                    <span className="vault-tile"><ShieldCheck size={67} strokeWidth={1.1} /></span>
-                    <span className="satellite satellite-one"><LockKeyhole size={17} strokeWidth={1.5} /></span>
-                    <span className="satellite satellite-two"><FileText size={16} strokeWidth={1.5} /></span>
-                    <span className="orbit-dot dot-one" /><span className="orbit-dot dot-two" />
-                  </div>
-                </section>
                 <section className={'workspace' + (dragging ? ' dragging' : '')} aria-labelledby="workspace-title"
                   onDragOver={(event) => {
                     if (event.dataTransfer.types.includes('Files')) {
@@ -229,18 +269,18 @@ export default function App() {
                   }}
                   onDrop={dropFile}>
                   <div className="workspace-heading">
-                    <div><h2 id="workspace-title">Document workspace</h2><p>Paste text, drop a file, or explore the synthetic sample.</p></div>
+                    <div><h1 id="workspace-title">Document workspace</h1><p>Paste text or drop a TXT or CSV file to begin.</p></div>
                     <div className="workspace-actions">
                       <input ref={fileInput} type="file" hidden accept=".txt,.csv,text/plain,text/csv" onChange={(event) => {
                         const file = event.target.files?.[0]
                         event.target.value = ''
                         if (file) void openFile(file)
                       }} />
-                      <button type="button" className="button" onClick={() => { cancelFileRead(); openSource(sample) }}><FlaskConical size={16} /> Load sample</button>
+                      <button type="button" className="button" onClick={() => { cancelFileRead(); replaceDocument(sample) }}><FlaskConical size={16} /> Load sample</button>
                       <button type="button" className="button upload" onClick={() => fileInput.current?.click()}><Upload size={16} /> Upload file</button>
                     </div>
                   </div>
-                  <div className="workspace-toolbar">
+                  <div className="workbench"><div className="editor"><div className="workspace-toolbar">
                     <div className="mode-controls" role="group" aria-label="Redaction mode">
                       <span className="toolbar-label">Redaction mode</span>
                       <div className="mode-toggle">
@@ -259,37 +299,53 @@ export default function App() {
                     </label>
                   </div>
                   {violation && <p className="input-error" role="alert">{violation}</p>}
-                  {!enabled.length && <p className="input-error" role="status">All detectors are disabled. Enable a category in Detection settings to redact matches.</p>}
+                  {!detectorsEnabled && <p className="input-error" role="status">All detectors are disabled. Enable a category to redact and export this document.</p>}
                   <div className="diff-grid" aria-label="Document comparison">
-                    <DocumentPanel kind="original" text={source.text} spans={originalSpans} label={source.origin} editable={editing} onEditMode={setEditing} onChange={editText} />
-                    <div className="diff-arrow" aria-hidden="true"><ArrowRight size={15} /></div>
-                    <DocumentPanel kind="sanitized" text={output} spans={result?.outputSpans ?? []} label={reading ? 'Reading' : error ? 'Needs review' : pending ? 'Scanning' : result ? 'Ready' : 'Waiting'} pending={pending || reading} />
+                    <DocumentPanel kind="original" text={source.text} spans={highlights ? originalSpans : []} label={source.origin} editable={editing} onEditMode={setEditing} onChange={editText} />
+
+                    <DocumentPanel kind="sanitized" text={output} spans={highlights ? result?.outputSpans ?? [] : []} label={outputLabel} pending={reading || (detectorsEnabled && pending)} />
                   </div>
                   <div className="workspace-footer">
                     <div className="document-meta" role="status" aria-live="polite">
                       <span className="meta-dot" />
-                      {feedback || (reading ? 'Reading file locally…' : pending ? 'Scanning on this device…' : result
+                      {(reading ? 'Reading file locally…' : error ? 'Scan failed' : pending ? 'Scanning on this device…' : result
                         ? result.total + (result.total === 1 ? ' match' : ' matches') + ' across ' + usedCategories + (usedCategories === 1 ? ' category' : ' categories')
                         : 'No document loaded')}
                       {source.text && <span className="document-origin">{source.origin}</span>}
                     </div>
                     <div className="workspace-actions">
-                      <button type="button" className="button clear" disabled={!source.text && !reading} onClick={clear}><Trash2 size={15} /> Clear</button>
-                      <button type="button" className="button primary" disabled={!result || reading || Boolean(inputError)} onClick={download}><ArrowDownToLine size={17} /> Download {source.format.toUpperCase()}</button>
+                      <button type="button" className="button clear" disabled={!source.text && !reading} onClick={() => setConfirmation('clear')}><Trash2 size={15} /> Clear</button>
+                      <button type="button" className="button" disabled={!canExport} onClick={copyOutput}><Copy size={15} />Copy</button>
+                      <button type="button" className="button primary" disabled={!canExport} onClick={download}><ArrowDownToLine size={17} /> Download {source.format.toUpperCase()}</button>
                     </div>
                   </div>
+                  </div>
                   {dragging && <div className="drop-overlay" aria-hidden="true"><Upload size={29} /><strong>Drop one TXT or CSV file</strong><span>Up to 1 MiB</span></div>}
-                </section>
-                <section className="detections" aria-labelledby="detections-title">
-                  <div className="section-heading"><div><h2 id="detections-title">Detected entities</h2><p>{modeInfo.description}</p></div><button className="text-button" type="button" onClick={() => changePage('audit')}>View activity <ArrowRight size={15} /></button></div>
-                  <CategoryList result={reading ? undefined : result} enabled={enabled} />
-                  <p className="validation-note"><CircleHelp size={15} aria-hidden="true" /> Format and checksum checks cannot confirm that an identifier was issued. Review the output before sharing.</p>
-                </section>
+                <aside className="detections" aria-labelledby="detections-title">
+                  <div className="section-heading"><h2 id="detections-title">Inspection</h2><ScanLine size={17} /></div>
+                  <div className="match-count"><strong>{error ? '—' : reading || pending ? '…' : result?.total ?? 0}</strong><span>detected matches</span></div>
+                  <div className="inspector-head"><span>Detector / check</span><span>Count</span></div>
+                  <CategoryList result={reading ? undefined : result} enabled={enabled} onToggle={setCategory} />
+                  <button className="inspector-button" aria-pressed={highlights} onClick={() => setHighlights(!highlights)}><Eye size={15} /> Highlights <b>{highlights ? 'On' : 'Off'}</b></button>
+                  <button className="inspector-button" disabled={!source.text || reading || pending} onClick={() => rescan(n => n + 1)}><RotateCw size={15} /> Process document</button>
+                  <button className="inspector-button" onClick={() => changePage('audit')}><Activity size={15} /> View activity</button>
+                </aside></div></section>
+                <footer className="footnote"><LockKeyhole size={14} /> Processed on this device <span>Format and checksum checks do not verify identity.</span></footer>
               </>
             )}
-          </m.div>
-          </LazyMotion>
+          </div>
         </main>
+        {feedback && <div className="toast" aria-live="polite">{feedback}</div>}
+        <dialog ref={dialog} aria-labelledby="confirm-title" onCancel={() => setConfirmation(null)}>
+          <h2 id="confirm-title">{confirmation === 'clear' ? 'Clear workspace?' : 'Replace this document?'}</h2>
+          <p>The current document and its sanitized output will be removed from this tab.</p>
+          <div className="workspace-actions"><button className="button" autoFocus onClick={() => setConfirmation(null)}>Cancel</button>
+          <button className="button primary" onClick={() => {
+            if (confirmation === 'clear') clear()
+            else if (confirmation) openSource(confirmation)
+            setConfirmation(null)
+          }}>{confirmation === 'clear' ? 'Clear document' : 'Replace document'}</button></div>
+        </dialog>
       </div>
     </div>
   )

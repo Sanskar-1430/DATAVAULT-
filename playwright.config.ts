@@ -6,6 +6,7 @@ const baseURL = 'http://127.0.0.1:' + port
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
+  projects: ['dark', 'light'].map(name => ({ name, use: { colorScheme: name as 'dark' | 'light' } })),
   workers: 2,
   use: {
     baseURL,

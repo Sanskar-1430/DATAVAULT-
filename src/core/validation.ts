@@ -45,9 +45,12 @@ export function passesLuhn(digits: string) {
 
 export const digitsOnly = (value: string) => value.replace(/\D/g, '')
 
-export function validAadhaar(value: string) {
+export function validateAadhaar(value: string) {
   const digits = digitsOnly(value)
-  return /^[2-9]\d{11}$/.test(digits) && passesVerhoeff(digits)
+  return {
+    formatValid: /^[2-9]\d{11}$/.test(digits),
+    checksumValid: digits.length === 12 && passesVerhoeff(digits),
+  }
 }
 
 export function validCard(value: string) {

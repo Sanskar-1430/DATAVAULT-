@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ArrowUpRight, Cloud, Database, LockKeyhole, ScanLine, ShieldCheck, Workflow } from 'lucide-react'
 import { CategoryList, categoryIcons } from './CategoryList'
 import { allCategories, categories, type Analysis, type Category, type FileOrigin, type Mode } from '../core/types'
@@ -74,10 +75,11 @@ const detail: Record<Category, string> = {
   CARD: 'Checks candidate length and the Luhn checksum.',
 }
 
-export function Settings({ enabled, onToggle, onReset }: { enabled: Category[]; onToggle: (category: Category) => void; onReset: () => void }) {
+export function Settings({ enabled, onToggle, onReset, appearance, shortcuts }: { appearance: ReactNode; shortcuts: ReactNode; enabled: Category[]; onToggle: (category: Category) => void; onReset: () => void }) {
   return (
     <>
       <PageIntro title="Detection settings" subtitle="Choose which categories to check. Changes apply immediately to the current document." />
+      {appearance}
       <section className="data-section" aria-labelledby="detectors-title">
         <div className="data-section-header"><h2 id="detectors-title">Active detectors</h2><button type="button" className="button compact" disabled={enabled.length === allCategories.length} onClick={onReset}>Enable all</button></div>
         <div className="setting-list">
@@ -94,6 +96,7 @@ export function Settings({ enabled, onToggle, onReset }: { enabled: Category[]; 
           })}
         </div>
       </section>
+      {shortcuts}
     </>
   )
 }

@@ -18,3 +18,5 @@
 !src/core/*.ts
 !src/components/
 !src/components/*.tsx
+!public/assets/
+!public/assets/appearance-v1.js

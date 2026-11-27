@@ -1,7 +1,7 @@
 import ipaddr from 'ipaddr.js'
-import { findPhoneNumbersInText } from 'libphonenumber-js/max'
+import { findPhoneNumbersInText, parsePhoneNumberFromString } from 'libphonenumber-js/max'
 import { allCategories, type Category, type Span } from './types'
-import { digitsOnly, validAadhaar, validCard, validPan } from './validation'
+import { digitsOnly, validateAadhaar, validCard, validPan } from './validation'
 
 export interface Entity extends Span {
   key: string
@@ -12,8 +12,11 @@ const email = /(?<![\p{L}\p{N}._%+\-])([a-z0-9!#$%&'*+/=?^_{}|~-]{1,64}(?:\.[a-z
 const ipv4 = /(?<![\p{L}\p{N}_.])(?:\d{1,3}\.){3}\d{1,3}(?![\p{L}\p{N}_]|\.\d)/gu
 const ipv6 = /(?<![\p{L}\p{N}_:])(?:[a-f0-9]{0,4}:[a-f0-9:.]{0,42}[a-f0-9:]|::)(?:%[a-z0-9_~-](?:[a-z0-9_.~-]{0,30}[a-z0-9_~-])?)?(?![\p{L}\p{N}_:]|\.[a-f0-9])/giu
 const pan = /(?<![\p{L}\p{N}_])[a-z]{5}\d{4}[a-z](?![\p{L}\p{N}_])/giu
-const aadhaar = /(?<![\p{L}\p{N}_])(?:[2-9]\d{11}|[2-9]\d{3}[ -]\d{4}[ -]\d{4})(?![\p{L}\p{N}_])/gu
+// Keep grouped Aadhaar candidates from matching three groups inside a payment card.
+const aadhaar = /(?<![\p{L}\p{N}_+])(?:\d{12}|(?<!\b\d{4}[ -])\d{4}[ -]\d{4}[ -]\d{4}(?![ -]\d{4}\b))(?![\p{L}\p{N}_])/gu
 const card = /(?<![\p{L}\p{N}_])(?:\d{13,19}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}(?:[ -]\d{3}(?!\d))?|\d{4}[ -]\d{6}[ -]\d{4,5}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,3})(?![\p{L}\p{N}_])/gu
+const indianPhone = /(?<![\p{L}\p{N}_+])(?:\+91[ \t-]*)?\d(?:[ \t-]?\d){9}(?![\p{L}\p{N}_]|[ \t-]?\d)/gu
+const phoneLabel = /\b(?:indian[ \t]+)?(?:phone|mobile|telephone|tel|callback)(?:[ \t]+(?:number|no\.?))?[ \t]*[:=#]?[ \t]*$/i
 const nonPhoneContext = /\b(?:order|invoice|ticket|account|tracking|reference|ref|serial|version|id|timestamp)(?:[ -]?(?:number|no\.?))?\s*[:=#-]?\s*$/i
 const priority: Record<Category, number> = { EMAIL: 6, IP: 5, PAN: 4, CARD: 3, AADHAAR: 2, PHONE: 1 }
 
@@ -40,7 +43,7 @@ export function detect(text: string, enabled: readonly Category[] = allCategorie
   function collect(
     category: Category,
     pattern: RegExp,
-    describe: (value: string, start: number) => Pick<Entity, 'key' | 'partial'> | null,
+    describe: (value: string, start: number) => Pick<Entity, 'key' | 'partial' | 'validation'> | null,
   ) {
     if (!enabled.includes(category)) return
     for (const match of normalized.matchAll(pattern)) {
@@ -57,21 +60,34 @@ export function detect(text: string, enabled: readonly Category[] = allCategorie
     return { key: value.toLowerCase(), partial: local.slice(0, 1) + '•••@•••' + domain.slice(domain.lastIndexOf('.')) }
   })
   collect('IP', ipv4, (value) => ipaddr.IPv4.isValidFourPartDecimal(value)
-    ? { key: value, partial: value.split('.')[0] + '.•••.•••.•••' }
+    ? { key: value, partial: value.split('.')[0] + '.•••.•••.•••', validation: { formatValid: true } }
     : null)
   collect('IP', ipv6, (value) => {
     const host = value.split('%')[0]
     if (!ipaddr.IPv6.isValid(host)) return null
     const address = ipaddr.IPv6.parse(host)
-    if (address.isIPv4MappedAddress()) return { key: address.toIPv4Address().toString(), partial: '::ffff:••••' }
-    return { key: address.toNormalizedString(), partial: (host.split(':')[0] || '::') + '••••' }
+    const dottedTail = host.slice(host.lastIndexOf(':') + 1)
+    const formatValid = !dottedTail.includes('.') || ipaddr.IPv4.isValidFourPartDecimal(dottedTail)
+    const mapped = address.isIPv4MappedAddress()
+    const key = formatValid
+      ? mapped ? address.toIPv4Address().toString() : address.toNormalizedString()
+      : host.toLowerCase()
+    return {
+      key,
+      partial: (mapped ? '::ffff:' : host.split(':')[0] || '::') + '••••',
+      validation: { formatValid },
+    }
   })
-  collect('PAN', pan, (value) => validPan(value)
-    ? { key: value.toUpperCase(), partial: '••••••••' + value.slice(-2) }
-    : null)
-  collect('AADHAAR', aadhaar, (value) => validAadhaar(value)
-    ? { key: digitsOnly(value), partial: '•••• •••• ' + digitsOnly(value).slice(-4) }
-    : null)
+  collect('PAN', pan, (value) => ({
+    key: value.toUpperCase(),
+    partial: '••••••••' + value.slice(-2),
+    validation: { formatValid: validPan(value) },
+  }))
+  collect('AADHAAR', aadhaar, (value) => ({
+    key: digitsOnly(value),
+    partial: '•••• •••• ' + digitsOnly(value).slice(-4),
+    validation: validateAadhaar(value),
+  }))
   collect('CARD', card, (value) => validCard(value)
     ? { key: digitsOnly(value), partial: '•••• •••• •••• ' + digitsOnly(value).slice(-4) }
     : null)
@@ -79,8 +95,26 @@ export function detect(text: string, enabled: readonly Category[] = allCategorie
     for (const { number, startsAt: start, endsAt: end } of findPhoneNumbersInText(normalized, 'IN')) {
       const prefix = normalized.slice(Math.max(0, start - 36), start)
       if (/[\p{L}\p{N}_]$/u.test(prefix) || /^[\p{L}\p{N}_]/u.test(normalized.slice(end, end + 2)) || nonPhoneContext.test(prefix)) continue
-      candidates.push({ start, end, category: 'PHONE', key: number.number, partial: '•••• ' + number.nationalNumber.slice(-2) })
+      candidates.push({
+        start, end, category: 'PHONE', key: number.number,
+        partial: '•••• ' + number.nationalNumber.slice(-2),
+        validation: { formatValid: true, numberingPlanValid: true },
+      })
     }
   }
+  // Keep the international finder for valid numbers, including extensions. Only
+  // accept loose Indian candidates with a country code or a nearby phone label.
+  collect('PHONE', indianPhone, (value, start) => {
+    const hasCountryCode = value.startsWith('+91')
+    if (!hasCountryCode && !phoneLabel.test(normalized.slice(Math.max(0, start - 36), start))) return null
+    const national = digitsOnly(hasCountryCode ? value.slice(3) : value)
+    const key = '+91' + national
+    const parsed = parsePhoneNumberFromString(key, { extract: false })
+    return {
+      key,
+      partial: '•••• ' + national.slice(-2),
+      validation: { formatValid: true, numberingPlanValid: parsed?.number === key && parsed.isValid() },
+    }
+  })
   return resolveOverlaps(candidates, text.length)
 }
